@@ -44,6 +44,40 @@ const STORAGE_KEYS = {
   CURRENT_USER: 'isg_landing_current_user_v1',
 };
 
+// Tarayıcı oturumu otomatik zaman aşımı (30 dakika hareketsizlik / uzun süre giriş yapmama)
+const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const SESSION_LAST_ACTIVITY_KEY = 'isg_session_last_activity_at';
+const SESSION_EXPIRED_NOTICE_KEY = 'isg_session_expired_notice';
+
+const clearAllBrowserSessionKeys = () => {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem('user');
+    localStorage.removeItem('isg_active_user');
+    localStorage.removeItem('isg_current_user');
+    localStorage.removeItem('isg_user_signature');
+    localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY);
+  } catch (_) {}
+};
+
+const isBrowserSessionExpired = (): boolean => {
+  try {
+    const raw = localStorage.getItem(SESSION_LAST_ACTIVITY_KEY);
+    const lastTs = raw ? Number(raw) : NaN;
+    if (!Number.isFinite(lastTs) || lastTs <= 0) return true;
+    return Date.now() - lastTs >= SESSION_IDLE_TIMEOUT_MS;
+  } catch {
+    return false;
+  }
+};
+
+const touchBrowserSessionActivity = () => {
+  try {
+    localStorage.setItem(SESSION_LAST_ACTIVITY_KEY, String(Date.now()));
+  } catch (_) {}
+};
+
 const INITIAL_USERS: UserType[] = [
   { 
     username: "admin", 
@@ -128,10 +162,29 @@ export default function App() {
     }
   });
 
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string>(() => {
+    try {
+      const flagged = sessionStorage.getItem(SESSION_EXPIRED_NOTICE_KEY);
+      if (flagged) {
+        sessionStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+        return 'Uzun süre işlem yapılmadığı için güvenliğiniz amacıyla oturumunuz otomatik olarak sonlandırıldı. Lütfen tekrar giriş yapın.';
+      }
+    } catch (_) {}
+    return '';
+  });
+
   const [currentUser, setCurrentUser] = useState<UserType | null>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
       if (stored) {
+        // Tarayıcıda kullanıcı hesabı kayıtlı olsa dahi uzun süre giriş/işlem yapılmadıysa oturumu otomatik sonlandır
+        if (isBrowserSessionExpired()) {
+          clearAllBrowserSessionKeys();
+          try {
+            sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, '1');
+          } catch (_) {}
+          return null;
+        }
         const parsed = decryptUser(JSON.parse(stored) as UserType);
         if (parsed.password) {
           delete parsed.password;
@@ -168,6 +221,7 @@ export default function App() {
             parsed.subscriptionStatus = 'expired';
           }
         }
+        touchBrowserSessionActivity();
         safeSetItem(STORAGE_KEYS.CURRENT_USER, parsed);
         return parsed;
       }
@@ -824,6 +878,10 @@ export default function App() {
       const safeUser = { ...currentUser };
       if (safeUser.password) delete safeUser.password;
       
+      // Yeni oturum veya aktif oturumda son aktivite zaman damgasını güncelle
+      touchBrowserSessionActivity();
+      setSessionExpiredNotice('');
+
       // 1. Landing portal storage key
       safeSetItem(STORAGE_KEYS.CURRENT_USER, safeUser);
       // 2. ISG Panel storage keys (both encrypted and plain active session)
@@ -836,8 +894,74 @@ export default function App() {
       safeRemoveItem('user');
       safeRemoveItem('isg_active_user');
       safeRemoveItem('isg_current_user');
+      try {
+        localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY);
+      } catch (_) {}
     }
   }, [currentUser]);
+
+  // Tarayıcı hareketsizlik ve uzun süre işlem yapmama otomatik oturum sonlandırma izleyicisi
+  useEffect(() => {
+    if (!currentUser) {
+      try {
+        if (sessionStorage.getItem(SESSION_EXPIRED_NOTICE_KEY)) {
+          sessionStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+          setSessionExpiredNotice('Uzun süre işlem yapılmadığı için güvenliğiniz amacıyla oturumunuz otomatik olarak sonlandırıldı. Lütfen tekrar giriş yapın.');
+        }
+      } catch (_) {}
+      return;
+    }
+
+    let lastWriteAt = Date.now();
+    touchBrowserSessionActivity();
+
+    const terminateExpiredSession = () => {
+      clearAllBrowserSessionKeys();
+      setCurrentUser(null);
+      setActiveSection('home');
+      setSessionExpiredNotice('Uzun süre işlem yapılmadığı için güvenliğiniz amacıyla oturumunuz otomatik olarak sonlandırıldı. Lütfen tekrar giriş yapın.');
+    };
+
+    const handleUserActivity = () => {
+      const now = Date.now();
+      if (now - lastWriteAt >= 15000) {
+        lastWriteAt = now;
+        touchBrowserSessionActivity();
+      }
+    };
+
+    const checkInactivity = () => {
+      if (isBrowserSessionExpired()) {
+        terminateExpiredSession();
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        if (isBrowserSessionExpired()) {
+          terminateExpiredSession();
+        } else {
+          lastWriteAt = Date.now();
+          touchBrowserSessionActivity();
+        }
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart', 'pointerdown', 'click'
+    ];
+    activityEvents.forEach(evt => window.addEventListener(evt, handleUserActivity, { passive: true }));
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    const idleInterval = window.setInterval(checkInactivity, 30000);
+
+    return () => {
+      activityEvents.forEach(evt => window.removeEventListener(evt, handleUserActivity));
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.clearInterval(idleInterval);
+    };
+  }, [currentUser?.username]);
 
   // Cross-tab / Cross-subsite session synchronization (detects logout or login from /panel)
   useEffect(() => {
@@ -931,9 +1055,47 @@ export default function App() {
   };
 
   const handleLogin = async (usernameInput: string, passwordInput: string): Promise<boolean | { requires2FA: boolean; challengeId: string }> => {
-    const usernameKey = normalizeUsername(usernameInput);
-    const cleanPass = (passwordInput || '').trim();
+    const rawUserInput = String(usernameInput || '').trim();
+    const rawUserLower = rawUserInput.toLowerCase();
+    const usernameKey = normalizeUsername(rawUserInput);
+    const cleanPass = String(passwordInput || '').trim();
     const hashedInput = await hashPassword(cleanPass);
+
+    const checkPasswordMatch = async (storedPass?: string | null): Promise<boolean> => {
+      if (!storedPass || !cleanPass) return false;
+      const cleanStored = String(storedPass).trim();
+      const decPass = decryptData(cleanStored).trim();
+      if (
+        cleanStored === hashedInput ||
+        decPass === hashedInput ||
+        cleanStored === cleanPass ||
+        decPass === cleanPass ||
+        cleanStored === passwordInput ||
+        decPass === passwordInput
+      ) {
+        return true;
+      }
+      const hashedStored = await hashPassword(cleanStored);
+      if (hashedStored && hashedStored === hashedInput) return true;
+      if (decPass && decPass !== cleanStored) {
+        const hashedDec = await hashPassword(decPass);
+        if (hashedDec && hashedDec === hashedInput) return true;
+      }
+      return false;
+    };
+
+    const isUserMatch = (u: any, docId?: string): boolean => {
+      if (!u) return false;
+      const uName = normalizeUsername(u.username || '');
+      const uId = normalizeUsername(docId || u.id || '');
+      const uEmail = (u.email ? decryptData(u.email) : '').trim().toLowerCase();
+      return (
+        uName === usernameKey ||
+        uId === usernameKey ||
+        uName === rawUserLower ||
+        (Boolean(uEmail) && (uEmail === rawUserLower || uEmail === usernameKey))
+      );
+    };
 
     // 1. Try Firestore first
     if (db) {
@@ -949,46 +1111,34 @@ export default function App() {
           const snap = await getDocs(q);
           const foundDoc = snap.docs.find(d => {
             const data = decryptUser(d.data() as UserType);
-            return normalizeUsername(data.username) === usernameKey || 
-                   normalizeUsername(d.id) === usernameKey ||
-                   (data.email && data.email.toLowerCase().trim() === usernameInput.toLowerCase().trim());
+            return isUserMatch(data, d.id);
           });
           if (foundDoc) {
             userData = decryptUser(foundDoc.data() as UserType);
           }
         }
 
-        if (userData) {
-          // Match hashed password or support encrypted/legacy plaintext passwords
-          const decPass = decryptData(userData.password);
-          if (
-            userData.password === hashedInput || 
-            decPass === hashedInput || 
-            userData.password === cleanPass || 
-            decPass === cleanPass || 
-            userData.password === passwordInput
-          ) {
-            const loggedInUser = { ...userData };
-            if (normalizeUsername(loggedInUser.username) === 'admin') {
-              loggedInUser.role = 'admin';
-              setPendingAdminUser(loggedInUser);
-              const res = await fetch('/api/auth/admin-2fa/send-code', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' }
-              });
-              const data = await res.json();
-              if (!data.success) {
-                throw new Error(data.error || 'Admin 2FA kodu gönderilemedi.');
-              }
-              return { requires2FA: true, challengeId: data.challengeId };
+        if (userData && await checkPasswordMatch(userData.password)) {
+          const loggedInUser = { ...userData };
+          if (normalizeUsername(loggedInUser.username) === 'admin') {
+            loggedInUser.role = 'admin';
+            setPendingAdminUser(loggedInUser);
+            const res = await fetch('/api/auth/admin-2fa/send-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' }
+            });
+            const data = await res.json();
+            if (!data.success) {
+              throw new Error(data.error || 'Admin 2FA kodu gönderilemedi.');
             }
-            setCurrentUser(loggedInUser);
-            safeSetItem(STORAGE_KEYS.CURRENT_USER, loggedInUser);
-            // Log successful login
-            logActivity(usernameKey, 'login', { role: loggedInUser.role || 'user', email: loggedInUser.email || '' })
-              .catch(e => console.error("Error logging login activity:", e));
-            return true;
+            return { requires2FA: true, challengeId: data.challengeId };
           }
+          setCurrentUser(loggedInUser);
+          safeSetItem(STORAGE_KEYS.CURRENT_USER, loggedInUser);
+          // Log successful login
+          logActivity(usernameKey, 'login', { role: loggedInUser.role || 'user', email: loggedInUser.email || '' })
+            .catch(e => console.error("Error logging login activity:", e));
+          return true;
         }
       } catch (err) {
         console.warn("Firestore login failed, falling back to local:", err);
@@ -999,19 +1149,20 @@ export default function App() {
     const localUsers: UserType[] = (() => {
       try {
         const s = localStorage.getItem(STORAGE_KEYS.USERS) || localStorage.getItem('isg_users_db');
-        return s ? (JSON.parse(s) as UserType[]).map(u => decryptUser(u)) : users;
+        const parsed = s ? (JSON.parse(s) as UserType[]).map(u => decryptUser(u)) : [];
+        return parsed.length > 0 ? [...parsed, ...users] : users;
       } catch {
         return users;
       }
     })();
 
-    const found = localUsers.find(
-      u => {
-        const decLocalPass = decryptData(u.password);
-        return (normalizeUsername(u.username) === usernameKey || (u.email && u.email.toLowerCase().trim() === usernameInput.toLowerCase().trim())) &&
-               (u.password === hashedInput || decLocalPass === hashedInput || u.password === cleanPass || decLocalPass === cleanPass || u.password === passwordInput);
+    let found: UserType | undefined;
+    for (const u of localUsers) {
+      if (isUserMatch(u) && await checkPasswordMatch(u.password)) {
+        found = u;
+        break;
       }
-    );
+    }
     if (found) {
       const loggedInUser = { ...found };
       if (normalizeUsername(loggedInUser.username) === 'admin') {
@@ -1195,13 +1346,7 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     setActiveSection('home');
-    try {
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-      localStorage.removeItem('currentUser');
-      localStorage.removeItem('user');
-      localStorage.removeItem('isg_active_user');
-      localStorage.removeItem('isg_current_user');
-    } catch (e) {}
+    clearAllBrowserSessionKeys();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1468,6 +1613,36 @@ export default function App() {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode(!darkMode)}
         />
+      )}
+
+      {/* Oturum Zaman Aşımı Bildirim Şeridi */}
+      {sessionExpiredNotice && !currentUser && (
+        <div className="bg-amber-50 dark:bg-amber-950/70 border-b border-amber-200 dark:border-amber-800 px-4 py-3 text-amber-900 dark:text-amber-200 text-sm flex items-center justify-between gap-3 z-40">
+          <div className="flex items-center gap-2 font-medium">
+            <Lock size={16} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{sessionExpiredNotice}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSessionExpiredNotice('');
+                setAuthModalOpen(true);
+              }}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors"
+            >
+              Giriş Yap
+            </button>
+            <button
+              type="button"
+              onClick={() => setSessionExpiredNotice('')}
+              className="p-1 rounded-lg hover:bg-amber-200/60 dark:hover:bg-amber-900/60 transition-colors"
+              aria-label="Bildirimi kapat"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Main Container Switching */}

@@ -3159,6 +3159,7 @@ app.post('/api/generate-risk', async (req, res) => {
     : getResolvedGeminiKey();
 
   const candidateModels = [
+    'gemini-4-neon',
     'gemini-3.8-flash',
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
@@ -3998,33 +3999,48 @@ app.post('/api/send-email', async (req, res) => {
 
 // Proxy endpoint for OTP verification email (supports both /api/send-email-otp and /api/send-email-verification)
 const handleSendOtpEmail = async (req: express.Request, res: express.Response) => {
-  const { email, code, name, username } = req.body;
+  const { email, code, name, username, isPasswordReset, purpose } = req.body;
   if (!email || !code) {
-    return res.status(400).json({ error: 'Email and code are required.' });
+    return res.status(400).json({ success: false, error: 'Email and code are required.' });
   }
 
-  // Veritabanından yıllık en fazla 2 doğrulanmış hesap açılabilme kuralı kontrolü
-  const limitCheck = await checkEmailAccountLimit(email, username || name);
-  if (!limitCheck.allowed) {
-    console.warn(`[Email Limit Blocked] OTP dispatch rejected for: ${maskEmail(email)} - Reason: ${limitCheck.message}`);
-    return res.status(403).json({
-      error: limitCheck.message,
-      limitExceeded: true,
-      count: limitCheck.count,
-      limit: limitCheck.limit
-    });
+  // Şifre sıfırlama talepleri mevcut hesaplar içindir; yalnızca yeni hesap/e-posta doğrulamasında yıllık 2 hesap limitini uygula
+  const skipAccountLimit = isPasswordReset === true || purpose === 'password_reset';
+  if (!skipAccountLimit) {
+    const limitCheck = await checkEmailAccountLimit(email, username || name);
+    if (!limitCheck.allowed) {
+      console.warn(`[Email Limit Blocked] OTP dispatch rejected for: ${maskEmail(email)} - Reason: ${limitCheck.message}`);
+      return res.status(403).json({
+        success: false,
+        error: limitCheck.message,
+        limitExceeded: true,
+        count: limitCheck.count,
+        limit: limitCheck.limit
+      });
+    }
   }
 
-  console.log(`[Email Dispatch] Sending OTP to: ${maskEmail(email)}`);
+  console.log(`[Email Dispatch] Sending OTP (${skipAccountLimit ? 'password_reset' : 'verification'}) to: ${maskEmail(email)}`);
   const expTime = new Date(Date.now() + 15 * 60 * 1000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-  const htmlContent = getOTPHtmlTemplate(name || email, code, expTime);
+  const htmlContent = getOTPHtmlTemplate(name || username || email, code, expTime);
 
   const resUniversal = await sendEmailUniversal({
     to: email,
-    subject: `${code} - İSG Pro Güvenlik ve Doğrulama Kodunuz`,
+    subject: skipAccountLimit
+      ? `${code} - İSG Pro Şifre Sıfırlama Kodunuz`
+      : `${code} - İSG Pro Güvenlik ve Doğrulama Kodunuz`,
     html: htmlContent,
     templateType: 'otp'
   });
+
+  if (!resUniversal.success) {
+    console.error(`[Email Dispatch Failed] OTP could not be delivered to ${maskEmail(email)}:`, resUniversal.error || resUniversal.message);
+    return res.status(500).json({
+      success: false,
+      method: resUniversal.method,
+      error: resUniversal.error || resUniversal.message || 'Doğrulama e-postası gönderilemedi.'
+    });
+  }
 
   return res.json({ success: true, method: resUniversal.method, message: resUniversal.message });
 };

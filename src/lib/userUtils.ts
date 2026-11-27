@@ -133,13 +133,33 @@ export function deduplicateAndCleanUsers(usersList: User[]): User[] {
         }
       }
 
-      const isOsgbManagerCombined = Boolean(existing.isOsgbManager || rawUser.isOsgbManager || existing.role === 'osgb_manager' || rawUser.role === 'osgb_manager');
-      const managedOsgbCombined = (rawUser.managedOsgbName || existing.managedOsgbName || (rawUser.osgb && typeof rawUser.osgb === 'object' ? rawUser.osgb.name : '') || (existing.osgb && typeof existing.osgb === 'object' ? existing.osgb.name : '') || '').trim();
-      const mergedManagedOsgbs = Array.from(new Set([
-        ...(Array.isArray(existing.managedOsgbNames) ? existing.managedOsgbNames : []),
-        ...(Array.isArray(rawUser.managedOsgbNames) ? rawUser.managedOsgbNames : []),
-        ...(managedOsgbCombined ? [managedOsgbCombined] : [])
-      ].map((s: any) => String(s || '').trim()).filter(Boolean)));
+      const getTs = (u: any) => {
+        if (!u) return 0;
+        if (typeof u._updatedMs === 'number' && u._updatedMs > 0) return u._updatedMs;
+        if (u.updatedAt) { const t = new Date(u.updatedAt).getTime(); if (!isNaN(t)) return t; }
+        if (u.createdAt) { const t = new Date(u.createdAt).getTime(); if (!isNaN(t)) return t; }
+        return 0;
+      };
+      const rawIsNewer = getTs(rawUser) >= getTs(existing);
+      const primary = rawIsNewer ? rawUser : existing;
+
+      // OSGB yöneticiliği birleştirilirken eski 'true' değeri asla yeni 'false' değerini ezmemelidir
+      const isOsgbManagerCombined = primary.isOsgbManager !== undefined
+        ? Boolean(primary.isOsgbManager === true || primary.isOsgbManager === 'true' || primary.role === 'osgb_manager')
+        : Boolean(existing.isOsgbManager || rawUser.isOsgbManager || existing.role === 'osgb_manager' || rawUser.role === 'osgb_manager');
+
+      const primaryManagedNames = Array.isArray(primary.managedOsgbNames)
+        ? primary.managedOsgbNames
+        : (Array.isArray(primary.managedOsgbs) ? primary.managedOsgbs : []);
+      const managedOsgbCombined = isOsgbManagerCombined
+        ? String(primary.managedOsgbName || primaryManagedNames[0] || (primary.osgb && typeof primary.osgb === 'object' ? primary.osgb.name : '') || '').trim()
+        : '';
+      const mergedManagedOsgbs = isOsgbManagerCombined
+        ? Array.from(new Set([
+            ...primaryManagedNames,
+            ...(managedOsgbCombined ? [managedOsgbCombined] : [])
+          ].map((s: any) => String(s || '').trim()).filter(Boolean)))
+        : [];
 
       // Mesleki Rol (Doktor, Uzman, DSP vs.) ve OSGB Yöneticiliği birbirinden AYRI tutulur:
       // OSGB yöneticisi olsa bile kullanıcının mesleki rolü asla silinmez/ezilmez.

@@ -264,33 +264,38 @@ export default function Auth({
     try {
       const user = await checkUserExists(cleanResetUser);
       if (user) {
+        if (!user.email || !String(user.email).includes('@')) {
+          setMessage({ type: 'error', text: 'Bu hesaba kayıtlı geçerli bir e-posta adresi bulunamadı. Lütfen yönetici ile iletişime geçin.' });
+          return;
+        }
         setFoundUser(user);
         const code = Math.floor(100000 + Math.random() * 900000).toString();
         setGeneratedOtp(code);
-        setView('otp');
-        setMessage({ type: 'success', text: `Doğrulama kodu kayıtlı e-posta adresinize başarıyla gönderildi. Lütfen gelen kutunuzu kontrol edin.` });
 
-        // Send real/simulated OTP email via secure server API proxy
-        if (user.email) {
-          try {
-            await fetch('/api/send-email-otp', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: user.email,
-                code,
-                name: user.name || user.username
-              })
-            });
-          } catch (err) {
-            console.warn('Could not send OTP email:', err);
-          }
+        // Send real OTP email via secure server API proxy
+        const res = await fetch('/api/send-email-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: user.email,
+            code,
+            name: user.name || user.username,
+            username: user.username,
+            isPasswordReset: true
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          setView('otp');
+          setMessage({ type: 'success', text: `Doğrulama kodu kayıtlı e-posta adresinize başarıyla gönderildi. Lütfen gelen kutunuzu kontrol edin.` });
+        } else {
+          setMessage({ type: 'error', text: data.error || data.message || 'Doğrulama e-postası gönderilemedi. Lütfen tekrar deneyin.' });
         }
       } else {
         setMessage({ type: 'error', text: 'Girdiğiniz kullanıcı adı sistemde kayıtlı değil.' });
       }
-    } catch (err) {
-      setMessage({ type: 'error', text: 'Kullanıcı sorgulanırken bir hata oluştu.' });
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err?.message || 'Kullanıcı sorgulanırken veya e-posta gönderilirken bir hata oluştu.' });
     } finally {
       setLoading(false);
     }

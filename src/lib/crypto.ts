@@ -20,12 +20,13 @@ export async function hashPassword(password: string): Promise<string> {
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
-  // Fallback for non-subtle crypto environments (pure JS SHA-256)
+  // Fallback for non-subtle crypto environments (pure JS SHA-256 with UTF-8 support)
+  const utf8Str = unescape(encodeURIComponent(password));
   const rightRotate = (value: number, amount: number) => (value >>> amount) | (value << (32 - amount));
   const maxWord = Math.pow(2, 32);
   let result = '';
   const words: number[] = [];
-  const asciiLength = password.length;
+  const asciiLength = utf8Str.length;
   let hash: number[] = [];
   let k: number[] = [];
   let primeCounter = 0;
@@ -45,11 +46,10 @@ export async function hashPassword(password: string): Promise<string> {
   };
   let candidate = 2;
   while (primeCounter < 64) { getWords(candidate++); }
-  let ascii = password + '\x80';
+  let ascii = utf8Str + '\x80';
   while (ascii.length % 64 - 56) ascii += '\x00';
   for (let i = 0; i < ascii.length; i++) {
     const j = ascii.charCodeAt(i);
-    if (j >> 8) return '';
     words[i >> 2] |= j << (24 - (i % 4) * 8);
   }
   words[words.length] = ((asciiLength * 8) / maxWord) | 0;
@@ -58,10 +58,13 @@ export async function hashPassword(password: string): Promise<string> {
     const w = words.slice(j, j += 16);
     const oldHash = hash.slice(0);
     for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2];
-      const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
-      const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
-      const val = i < 16 ? w[i] : (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      let val = w[i];
+      if (i >= 16) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
+        const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
+        val = w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
       const ch = (hash[4] & hash[5]) ^ (~hash[4] & hash[6]);
       const maj = (hash[0] & hash[1]) ^ (hash[0] & hash[2]) ^ (hash[1] & hash[2]);
       const temp1 = (hash[7] + (rightRotate(hash[4], 6) ^ rightRotate(hash[4], 11) ^ rightRotate(hash[4], 25)) + ch + k[i] + val) | 0;
@@ -72,7 +75,7 @@ export async function hashPassword(password: string): Promise<string> {
   }
   for (let i = 0; i < 8; i++) {
     for (let i2 = 3; i2 >= 0; i2--) {
-      const b = (hash[i] >> (i2 * 8)) & 255;
+      const b = (hash[i] >>> (i2 * 8)) & 255;
       result += (b < 16 ? '0' : '') + b.toString(16);
     }
   }
