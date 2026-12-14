@@ -6,6 +6,44 @@
     <link rel="shortcut icon" href="/panel/favicon.png" />
     <link rel="apple-touch-icon" href="/panel/app-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <script>
+      (function () {
+        try {
+          var pref = '';
+          try { pref = localStorage.getItem('isg_viewport_mode_pref') || 'auto'; } catch (_) { pref = 'auto'; }
+          var ua = navigator.userAgent || '';
+          var platform = navigator.platform || '';
+          var maxTouch = Number(navigator.maxTouchPoints || 0);
+          var isTouch = maxTouch > 0 || ('ontouchstart' in window) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+          var sw = Number((window.screen && window.screen.width) || window.innerWidth || 0);
+          var sh = Number((window.screen && window.screen.height) || window.innerHeight || 0);
+          var shortSide = Math.min(sw, sh);
+          var longSide = Math.max(sw, sh);
+          var isPhoneUA = /iPhone|iPod|Windows Phone|IEMobile|BlackBerry|Opera Mini/i.test(ua) || (/Android/i.test(ua) && /Mobile/i.test(ua));
+          var isIpadOS = platform === 'MacIntel' && maxTouch > 1;
+          var isTabletUA = /iPad|Tablet|PlayBook|Silk|Kindle/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+          var deviceClass = isPhoneUA ? 'phone' : ((isIpadOS || isTabletUA || (isTouch && shortSide >= 600 && longSide <= 1600)) ? 'tablet' : ((isTouch && shortSide > 0 && shortSide < 600) ? 'phone' : 'desktop'));
+          var forceDesktop = (pref === 'auto' && deviceClass === 'tablet') || (pref === 'desktop' && (deviceClass === 'tablet' || deviceClass === 'phone'));
+          if (forceDesktop) {
+            var isLandscape = window.matchMedia ? window.matchMedia('(orientation: landscape)').matches : (sw >= sh);
+            var visualW = isLandscape ? longSide : shortSide;
+            var meta = document.querySelector('meta[name="viewport"]');
+            if (meta) {
+              if (visualW >= 1200) {
+                meta.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=2.0, user-scalable=yes, viewport-fit=cover');
+              } else {
+                var scale = Math.max(0.5, Math.min(1, Number((visualW / 1280).toFixed(3))));
+                meta.setAttribute('content', 'width=1280, initial-scale=' + scale + ', minimum-scale=0.5, maximum-scale=2.0, user-scalable=yes, viewport-fit=cover');
+              }
+            }
+            document.documentElement.classList.add('is-tablet-desktop');
+            document.documentElement.setAttribute('data-device-mode', 'tablet-desktop');
+          } else {
+            document.documentElement.setAttribute('data-device-mode', deviceClass);
+          }
+        } catch (_) {}
+      })();
+    </script>
     <title>İSG Yönetim Portalı</title>
 
     
@@ -14,13 +52,13 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.min.js"></script>
-    <script type="module" crossorigin src="/panel/assets/index-D_SxlNH4.js"></script>
+    <script type="module" crossorigin src="/panel/assets/index-CoQ27x40.js"></script>
     <link rel="modulepreload" crossorigin href="/panel/assets/vendor-react-CWzGSemn.js">
     <link rel="modulepreload" crossorigin href="/panel/assets/vendor-pdf-DLnx3IyA.js">
     <link rel="modulepreload" crossorigin href="/panel/assets/vendor-firebase-D-lRtL26.js">
-    <link rel="modulepreload" crossorigin href="/panel/assets/vendor-icons-BmK6tQfE.js">
+    <link rel="modulepreload" crossorigin href="/panel/assets/vendor-icons-SHIR86e0.js">
     <link rel="modulepreload" crossorigin href="/panel/assets/vendor-excel-DxDD-YGp.js">
-    <link rel="stylesheet" crossorigin href="/panel/assets/index-BXAfcAVl.css">
+    <link rel="stylesheet" crossorigin href="/panel/assets/index-BrYmIe8q.css">
   </head>
   <body>
     <div id="root"></div>

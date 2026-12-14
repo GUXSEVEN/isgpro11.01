@@ -3,6 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          var pref = '';
+          try { pref = localStorage.getItem('isg_viewport_mode_pref') || 'auto'; } catch (_) { pref = 'auto'; }
+          var ua = navigator.userAgent || '';
+          var platform = navigator.platform || '';
+          var maxTouch = Number(navigator.maxTouchPoints || 0);
+          var isTouch = maxTouch > 0 || ('ontouchstart' in window) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+          var sw = Number((window.screen && window.screen.width) || window.innerWidth || 0);
+          var sh = Number((window.screen && window.screen.height) || window.innerHeight || 0);
+          var shortSide = Math.min(sw, sh);
+          var longSide = Math.max(sw, sh);
+          var isPhoneUA = /iPhone|iPod|Windows Phone|IEMobile|BlackBerry|Opera Mini/i.test(ua) || (/Android/i.test(ua) && /Mobile/i.test(ua));
+          var isIpadOS = platform === 'MacIntel' && maxTouch > 1;
+          var isTabletUA = /iPad|Tablet|PlayBook|Silk|Kindle/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+          var deviceClass = isPhoneUA ? 'phone' : ((isIpadOS || isTabletUA || (isTouch && shortSide >= 600 && longSide <= 1600)) ? 'tablet' : ((isTouch && shortSide > 0 && shortSide < 600) ? 'phone' : 'desktop'));
+          var forceDesktop = (pref === 'auto' && deviceClass === 'tablet') || (pref === 'desktop' && (deviceClass === 'tablet' || deviceClass === 'phone'));
+          if (forceDesktop) {
+            var isLandscape = window.matchMedia ? window.matchMedia('(orientation: landscape)').matches : (sw >= sh);
+            var visualW = isLandscape ? longSide : shortSide;
+            var meta = document.querySelector('meta[name="viewport"]');
+            if (meta) {
+              if (visualW >= 1200) {
+                meta.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=2.0, user-scalable=yes, viewport-fit=cover');
+              } else {
+                var scale = Math.max(0.5, Math.min(1, Number((visualW / 1280).toFixed(3))));
+                meta.setAttribute('content', 'width=1280, initial-scale=' + scale + ', minimum-scale=0.5, maximum-scale=2.0, user-scalable=yes, viewport-fit=cover');
+              }
+            }
+            document.documentElement.classList.add('is-tablet-desktop');
+            document.documentElement.setAttribute('data-device-mode', 'tablet-desktop');
+          } else {
+            document.documentElement.setAttribute('data-device-mode', deviceClass);
+          }
+        } catch (_) {}
+      })();
+    </script>
     <title>İSG Pro Yapay Zeka Destekli Platform</title>
     <link rel="icon" type="image/png" href="/favicon.png?v=1" />
   </head>

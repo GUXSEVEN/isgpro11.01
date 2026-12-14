@@ -3146,6 +3146,28 @@ async function initReleasesFromFirestore() {
 // 1. FULL-STACK API ENDPOINTS
 // ==========================================
 
+// Doğrulanmış aktif Gemini model zinciri ve güvenli API anahtar çözümleyici
+const VERIFIED_GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash'
+];
+
+const resolveCandidateGeminiKeys = (clientApiKey?: unknown): string[] => {
+  const keys: string[] = [];
+  const addIfValid = (k?: unknown) => {
+    if (typeof k !== 'string') return;
+    const clean = k.trim();
+    if (clean.length > 10 && !clean.includes('AIzaSyBEBqs') && !keys.includes(clean)) {
+      keys.push(clean);
+    }
+  };
+  addIfValid(clientApiKey);
+  addIfValid(getResolvedGeminiKey());
+  return keys;
+};
+
 // AI Risk Generation API (Proxied server-side with dynamic models and fallback)
 app.post('/api/generate-risk', async (req, res) => {
   const { description, method, apiKey: clientApiKey } = req.body;
@@ -3154,19 +3176,8 @@ app.post('/api/generate-risk', async (req, res) => {
     return res.status(400).json({ error: 'Açıklama alanı zorunludur.' });
   }
 
-  const activeApiKey = (clientApiKey && typeof clientApiKey === 'string' && clientApiKey.trim().length > 10 && !clientApiKey.includes('AIzaSyBEBqs'))
-    ? clientApiKey.trim()
-    : getResolvedGeminiKey();
-
-  const candidateModels = [
-    'gemini-4-neon',
-    'gemini-3.8-flash',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3.6-flash',
-    'gemini-3.1-flash-lite',
-    'gemini-flash-latest'
-  ];
+  const candidateKeys = resolveCandidateGeminiKeys(clientApiKey);
+  const candidateModels = VERIFIED_GEMINI_MODELS;
 
   const prompt = `Sen Türkiye İş Sağlığı ve Güvenliği mevzuatına (6331 sayılı Kanun) ve uluslararası standartlara hakim, uzman bir İSG Baş Denetçisisin.
 Aşağıda belirtilen çalışma faaliyeti / ortamı için resmi İSG raporlarına ve tablo hücrelerine tam sığacak şekilde, ortalama uzunlukta ve maddeli bir risk analizi yap.
@@ -3188,19 +3199,22 @@ Lütfen SADECE aşağıdaki JSON formatında yanıt ver, markdown tırnağı ve 
   "D": 4
 }`;
 
-  if (activeApiKey && !activeApiKey.includes('AIzaSyBEBqs')) {
+  for (const activeApiKey of candidateKeys) {
     for (const model of candidateModels) {
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${activeApiKey}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.7, responseMimeType: 'application/json' }
+          })
         });
 
         const resData = await response.json();
         const text = resData.candidates?.[0]?.content?.parts?.[0]?.text;
         if (text) {
-          const cleanJsonText = text.replace(/```json/g, '').replace(/```/g, '').trim();
+          const cleanJsonText = text.replace(/```json/gi, '').replace(/```/g, '').trim();
           const parsed = JSON.parse(cleanJsonText);
           return res.json({
             topic: parsed.topic || parsed.category || 'Genel İSG',
@@ -3215,7 +3229,9 @@ Lütfen SADECE aşağıdaki JSON formatında yanıt ver, markdown tırnağı ve 
             S_KINNEY: Number(parsed.S_KINNEY) || 15,
             O: Number(parsed.O) || 4,
             S_FMEA: Number(parsed.S_FMEA) || 7,
-            D: Number(parsed.D) || 3
+            D: Number(parsed.D) || 3,
+            source: 'gemini',
+            model
           });
         }
       } catch (err: any) {
@@ -3380,18 +3396,8 @@ app.post(['/api/generate-drill-scenario', '/generate-drill-scenario'], async (re
     apiKey: clientApiKey
   } = req.body;
 
-  const activeApiKey = (clientApiKey && typeof clientApiKey === 'string' && clientApiKey.trim().length > 10 && !clientApiKey.includes('AIzaSyBEBqs'))
-    ? clientApiKey.trim()
-    : getResolvedGeminiKey();
-
-  const candidateModels = [
-    'gemini-4-argon',
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-flash-latest'
-  ];
+  const candidateKeys = resolveCandidateGeminiKeys(clientApiKey);
+  const candidateModels = VERIFIED_GEMINI_MODELS;
 
   const systemPrompt = `Sen Türkiye İş Sağlığı ve Güvenliği mevzuatına (6331 sayılı İSG Kanunu, "İşyerlerinde Acil Durumlar Hakkında Yönetmelik" ve "Binaların Yangından Korunması Hakkında Yönetmelik") ve AFAD standartlarına en üst düzeyde hakim, Baş İSG Baş Denetçisi ve Acil Durum Tatbikat Koordinatörüsün.
 
@@ -3437,13 +3443,16 @@ KRİTİK TALİMATLAR:
   "evaluation": "Gerçekçi tatbikat değerlendirme raporu ve mevzuat analizi"
 }`;
 
-  if (activeApiKey && !activeApiKey.includes('AIzaSyBEBqs')) {
+  for (const activeApiKey of candidateKeys) {
     for (const model of candidateModels) {
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${activeApiKey}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: systemPrompt }] }] })
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: systemPrompt }] }],
+            generationConfig: { temperature: 0.75, responseMimeType: 'application/json' }
+          })
         });
 
         const resData = await response.json();
@@ -3460,7 +3469,9 @@ KRİTİK TALİMATLAR:
               timeline: parsed.timeline,
               teamsActionFlow: parsed.teamsActionFlow || {},
               equipment: Array.isArray(parsed.equipment) ? parsed.equipment : [],
-              evaluation: parsed.evaluation || 'Tatbikat mevzuata uygun şekilde tamamlanmıştır.'
+              evaluation: parsed.evaluation || 'Tatbikat mevzuata uygun şekilde tamamlanmıştır.',
+              source: 'gemini',
+              model
             });
           }
         }
@@ -3857,64 +3868,110 @@ Lütfen SADECE aşağıdaki JSON formatında yanıt ver, markdown tırnakları (
   });
 });
 
-// Universal Gemini Proxy API (Handles precautions, toolbox talks, audits with intelligent fallback)
+// KVKK AES-256-GCM OSGB/Firma Bazlı Anahtar Türetme Servisi (HKDF-SHA256)
+app.post('/api/security/vault-key', (req, res) => {
+  try {
+    const scope = String(req.body?.scope || '').trim();
+    if (!scope || scope.length > 180) {
+      return res.status(400).json({ error: 'Geçersiz kapsam (scope).' });
+    }
+    const masterSecret = (process.env.PII_MASTER_KEY && process.env.PII_MASTER_KEY.trim().length >= 16)
+      ? process.env.PII_MASTER_KEY.trim()
+      : 'ISGPRO_SERVER_KVKK_MASTER_KEY_2026_V2_DO_NOT_EXPOSE';
+
+    const derivedBuf = crypto.hkdfSync(
+      'sha256',
+      Buffer.from(masterSecret, 'utf8'),
+      Buffer.from(`isgpro-kvkk-hkdf-salt::${scope}`, 'utf8'),
+      Buffer.from(`aes-256-gcm::${scope}`, 'utf8'),
+      32
+    );
+    const keyBase64 = Buffer.from(derivedBuf).toString('base64');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.json({ keyBase64, alg: 'AES-256-GCM', version: 2 });
+  } catch (err: any) {
+    console.error('[Vault Key] Anahtar türetme hatası:', err?.message || err);
+    return res.status(500).json({ error: 'Anahtar türetilemedi.' });
+  }
+});
+
+// Universal Gemini Proxy API (Handles precautions, toolbox talks, audits, flowcharts with intelligent fallback)
 app.post('/api/gemini-proxy', async (req, res) => {
-  const { prompt, base64Image, apiKey: clientApiKey } = req.body;
+  const { prompt, base64Image, apiKey: clientApiKey, expectJson = false } = req.body;
 
   if (!prompt) {
     return res.status(400).json({ error: 'Prompt zorunludur.' });
   }
 
-  const activeApiKey = (clientApiKey && typeof clientApiKey === 'string' && clientApiKey.trim().length > 10 && !clientApiKey.includes('AIzaSyBEBqs'))
-    ? clientApiKey.trim()
-    : getResolvedGeminiKey();
+  const candidateKeys = resolveCandidateGeminiKeys(clientApiKey);
+  const candidateModels = VERIFIED_GEMINI_MODELS;
 
-  const candidateModels = [
-    'gemini-4-argon',
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-    'gemini-2.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite'
-  ];
+  let lastErrorReason = '';
 
-  if (activeApiKey && !activeApiKey.includes('AIzaSyBEBqs')) {
-    for (const model of candidateModels) {
-      try {
-        let parts: any[] = [{ text: prompt }];
-        if (base64Image) {
-          let clean = base64Image.includes(',') ? base64Image.split(',')[1] : base64Image;
-          parts.push({ inline_data: { mime_type: 'image/jpeg', data: clean } });
+  if (candidateKeys.length > 0) {
+    let mimeType = 'image/jpeg';
+    let cleanBase64 = '';
+    if (base64Image && typeof base64Image === 'string') {
+      const mimeMatch = base64Image.match(/^data:([^;]+);base64,/);
+      if (mimeMatch && mimeMatch[1]) mimeType = mimeMatch[1];
+      cleanBase64 = base64Image.includes(',') ? base64Image.split(',')[1] : base64Image;
+    }
+
+    for (const activeApiKey of candidateKeys) {
+      for (const model of candidateModels) {
+        try {
+          let parts: any[] = [{ text: prompt }];
+          if (cleanBase64) {
+            parts.push({ inline_data: { mime_type: mimeType, data: cleanBase64 } });
+          }
+
+          const payload: any = {
+            contents: [{ parts }],
+            generationConfig: {
+              temperature: expectJson ? 0.75 : 0.7,
+              ...(expectJson ? { responseMimeType: 'application/json' } : {})
+            }
+          };
+
+          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${activeApiKey}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          const resData = await response.json();
+          const text = resData.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (text) {
+            return res.json({ text, source: 'gemini', model });
+          }
+          lastErrorReason = resData?.error?.message || `HTTP ${response.status}`;
+        } catch (err: any) {
+          lastErrorReason = err?.message || 'network_error';
+          console.warn(`[Gemini Proxy] Model ${model} failed:`, err.message);
         }
-
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${activeApiKey}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts }] })
-        });
-
-        const resData = await response.json();
-        const text = resData.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) {
-          return res.json({ text });
-        }
-      } catch (err: any) {
-        console.warn(`[Gemini Proxy] Model ${model} failed:`, err.message);
       }
     }
+  } else {
+    lastErrorReason = 'missing_api_key';
   }
 
-  console.warn('[Gemini Proxy] Key issue or error, using intelligent OHS fallback');
+  console.warn('[Gemini Proxy] Key issue or error, using intelligent OHS fallback:', lastErrorReason);
+  if (expectJson) {
+    return res.json({ text: null, source: 'fallback', errorReason: lastErrorReason });
+  }
   const p = prompt.toLowerCase();
   if (p.includes('toolbox') || p.includes('konuşma')) {
     return res.json({
-      text: `Değerli çalışma arkadaşlarım, günaydın. Bugün sahaya çıkmadan önce hepimizin sağlığı ve güvenliği için kısa bir değerlendirme yapmak istiyorum. Sahada yapacağımız çalışmalarda kişisel koruyucu donanımlarımızı eksiksiz kullanmak, çalışma alanımızdaki tertip ve düzene özen göstermek hayati önem taşımaktadır. Unutmayalım ki hiçbir iş, bizim can güvenliğimizden daha acil veya önemli değildir. Güvenli, kazasız ve verimli bir çalışma günü diliyorum.`
+      text: `Değerli çalışma arkadaşlarım, günaydın. Bugün sahaya çıkmadan önce hepimizin sağlığı ve güvenliği için kısa bir değerlendirme yapmak istiyorum. Sahada yapacağımız çalışmalarda kişisel koruyucu donanımlarımızı eksiksiz kullanmak, çalışma alanımızdaki tertip ve düzene özen göstermek hayati önem taşımaktadır. Unutmayalım ki hiçbir iş, bizim can güvenliğimizden daha acil veya önemli değildir. Güvenli, kazasız ve verimli bir çalışma günü diliyorum.`,
+      source: 'fallback',
+      errorReason: lastErrorReason
     });
   }
   if (p.includes('önlem') || p.includes('precaution') || p.includes('iyileştir')) {
     return res.json({
-      text: `İlgili çalışma alanında risk kaynağı izole edilmeli; TS EN standartlarına uygun Kişisel Koruyucu Donanım (KKD) kullanımı sağlanmalı, çalışma talimatları güncellenerek personele uygulamalı İSG eğitimi verilmeli ve saha periyodik denetimleri kayıt altına alınmalıdır.`
+      text: `İlgili çalışma alanında risk kaynağı izole edilmeli; TS EN standartlarına uygun Kişisel Koruyucu Donanım (KKD) kullanımı sağlanmalı, çalışma talimatları güncellenerek personele uygulamalı İSG eğitimi verilmeli ve saha periyodik denetimleri kayıt altına alınmalıdır.`,
+      source: 'fallback',
+      errorReason: lastErrorReason
     });
   }
   if (p.includes('audit') || p.includes('denet') || p.includes('score')) {

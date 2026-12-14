@@ -7,8 +7,8 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { User as UserType, ContactMessage } from '../types';
 import { hashPassword } from '../lib/crypto';
-import { 
-  User, KeyRound, Clock, Mail, ShieldCheck, CreditCard, Sparkles, Copy, 
+import {
+  User, KeyRound, Clock, Mail, ShieldCheck, CreditCard, Sparkles, Copy,
   Settings, RefreshCcw, Save, MessageSquare, Trash2, ArrowUpRight, HelpCircle,
   Loader2, CheckCircle2, ShieldAlert, Send, Eye, EyeOff, LayoutDashboard,
   Lock, Unlock, AlertTriangle
@@ -30,7 +30,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
   const [certificateNo, setCertificateNo] = useState(currentUser.certificateNo || '');
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [verifyModalChangeMode, setVerifyModalChangeMode] = useState(false);
-  
+
   const [myEmails, setMyEmails] = useState<ContactMessage[]>([]);
   const [loadingEmails, setLoadingEmails] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -354,7 +354,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
   return (
     <section id="dashboard" className="py-12 md:py-20 bg-slate-50/50 dark:bg-slate-900/50 transition-colors duration-300">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-        
+
         {/* Title */}
         <div className="mb-10 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
@@ -382,7 +382,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                 <span>İSG Pro Saha &amp; Yönetim Paneli</span>
               </h3>
               <p className="text-xs md:text-sm text-slate-300 mt-2 leading-relaxed">
-                Tüm saha denetimleri, risk analizi, firma ve personel takibi, mevzuat ve raporlama araçlarının yer aldığı 
+                Tüm saha denetimleri, risk analizi, firma ve personel takibi, mevzuat ve raporlama araçlarının yer aldığı
                 tam kapsamlı İSG yönetim uygulamasını tarayıcınızda ayrı bir sekmede, ana sayfadan bağımsız olarak hemen başlatın.
               </p>
             </div>
@@ -488,14 +488,14 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          
+
           {/* LEFT: LICENSE & STATS DASHBOARD (7 Columns) */}
           <div className="lg:col-span-7 space-y-6">
-            
+
             {/* Active License Card */}
             <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-850 rounded-2xl p-6 shadow-sm relative overflow-hidden">
               <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 dark:bg-indigo-500/10 rounded-full blur-2xl"></div>
-              
+
               <div className="flex justify-between items-start mb-6">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-lg flex items-center justify-center border border-indigo-100 dark:border-indigo-900/30">
@@ -578,8 +578,8 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
               ) : (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold leading-relaxed">
-                    Şu anda platformu <strong>Deneme Sürümü (Demo)</strong> olarak kullanıyorsunuz. 
-                    Deneme sürümünde haftalık rapor çıktısı limitiniz 3, yapay zeka analiz limitiniz ise günlük 5 adettir.
+                    Şu anda platformu <strong>Deneme Sürümü (Demo)</strong> olarak kullanıyorsunuz.
+                    Lisanssız hesaplarda tüm menülerde toplam 10 rapor çıktısı, günlük 10 yapay zeka analizi hakkınız vardır ve İSG-KATİP entegrasyonu kapalıdır.
                   </p>
                   <div className="flex flex-wrap gap-3 items-center">
                     <a
@@ -688,7 +688,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                     <p className="text-[9px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Müşteri Destek Geçmişi</p>
                   </div>
                 </div>
-                <button 
+                <button
                   onClick={fetchMyEmails}
                   className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-900 transition-all cursor-pointer"
                   title="Mesajları Yenile"
@@ -717,9 +717,8 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                           <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-0.5 rounded-lg">{msg.subject}</span>
                           <span className="text-[9px] text-slate-400 dark:text-slate-500 font-mono block mt-1">{formatDate(msg.sentAt)}</span>
                         </div>
-                        <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                          msg.status === 'Beklemede' ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' : 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                        }`}>
+                        <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full ${msg.status === 'Beklemede' ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' : 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                          }`}>
                           {msg.status}
                         </span>
                       </div>
@@ -776,7 +775,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
 
           {/* RIGHT: PROFILE MANAGEMENT & SETTINGS (5 Columns) */}
           <div className="lg:col-span-5 space-y-6">
-            
+
             {/* Profil Bilgileri Kartı */}
             <div id="profile-settings-container" className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-850 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-850 pb-4">
@@ -887,11 +886,10 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                       id="profile-email-input"
                       type="email" required
                       disabled={currentUser.email ? (!emailUnlocked && !editing) : false}
-                      className={`mt-1 w-full p-2.5 border rounded-xl text-xs sm:text-sm font-semibold outline-none transition-all ${
-                        emailUnlocked || !currentUser.email
+                      className={`mt-1 w-full p-2.5 border rounded-xl text-xs sm:text-sm font-semibold outline-none transition-all ${emailUnlocked || !currentUser.email
                           ? 'border-emerald-500 dark:border-emerald-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white ring-2 ring-emerald-400/30'
                           : 'border-slate-200 dark:border-slate-700 bg-slate-50/50 hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white disabled:opacity-60 placeholder-slate-400 dark:placeholder-slate-500 disabled:cursor-not-allowed'
-                      }`}
+                        }`}
                       value={email} onChange={e => setEmail(e.target.value)}
                     />
 
@@ -901,7 +899,7 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                         <span>E-postanızı değiştirmek için aşağıdaki <strong>"Güncelleme Linki İstet / Kilidi Aç"</strong> butonuna tıklayınız.</span>
                       </div>
                     )}
-                    
+
                     <div className="flex flex-wrap gap-2 mt-2">
                       <button
                         type="button"
@@ -916,11 +914,10 @@ export default function Dashboard({ currentUser, onUpdateProfile }: DashboardPro
                         type="button"
                         onClick={handleSendUpdateLinkEmail}
                         disabled={sendingEmailNotice}
-                        className={`text-[10px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors ${
-                          emailUnlocked
+                        className={`text-[10px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors ${emailUnlocked
                             ? 'text-emerald-600 dark:text-emerald-400 hover:underline'
                             : 'text-sky-600 dark:text-sky-400 hover:underline'
-                        }`}
+                          }`}
                       >
                         {emailUnlocked ? <Unlock size={12} /> : <Send size={12} />}
                         {emailUnlocked ? 'Kilidi Açık (Tekrar Link Gönder)' : 'Güncelleme Linki İstet / Kilidi Aç'}

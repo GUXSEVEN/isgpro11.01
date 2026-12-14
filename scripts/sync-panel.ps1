@@ -1,4 +1,4 @@
-﻿# İSG Proje Panel Senkronizasyon Scripti
+# İSG Proje Panel Senkronizasyon Scripti
 $SourceCandidates = @(
     "C:\Users\İBRAHİM\Desktop\isg-projesi - mobile",
     "C:\Users\İBRAHİM\Desktop\isg-projesi - Copy"
