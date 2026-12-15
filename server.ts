@@ -2999,6 +2999,72 @@ const maskLicenseKey = (key: string): string => {
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
+// ── GLOBAL IP KARA LİSTESİ (STATİK + ENV + FİRESTORE DİNAMİK ENGELLEME) ──
+const STATIC_BLOCKED_IPS = ['95.133.161.141'];
+let dynamicBlockedIpsCache: string[] = [];
+let dynamicBlockedIpsFetchedAt = 0;
+
+const refreshDynamicBlockedIps = async () => {
+  const now = Date.now();
+  if (!db || now - dynamicBlockedIpsFetchedAt < 30000) return;
+  dynamicBlockedIpsFetchedAt = now;
+  try {
+    const snap = await getDocs(collection(db, 'security_blocked_ips'));
+    const nextList: string[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      if (data.active === false) return;
+      const ipVal = String(data.ip || docSnap.id || '').trim();
+      if (ipVal) nextList.push(ipVal);
+    });
+    dynamicBlockedIpsCache = nextList;
+  } catch (_) {
+    // Koleksiyon yoksa veya erişim gecikirse mevcut önbellekle devam et
+  }
+};
+
+const getEffectiveBlockedIps = (): string[] => {
+  const envList = String(process.env.BLOCKED_IPS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return Array.from(new Set([...STATIC_BLOCKED_IPS, ...envList, ...dynamicBlockedIpsCache]));
+};
+
+const matchesBlockedIpRule = (ip: string, rules: string[]): boolean => {
+  const norm = String(ip || '').trim().toLowerCase();
+  if (!norm) return false;
+  return rules.some((rule) => {
+    const r = rule.trim().toLowerCase();
+    if (!r) return false;
+    return r.endsWith('.') ? norm.startsWith(r) : norm === r;
+  });
+};
+
+app.use(async (req, res, next) => {
+  await refreshDynamicBlockedIps();
+  const xff = String(req.headers['x-forwarded-for'] || '');
+  const realIp = String(req.headers['x-real-ip'] || '');
+  const remoteIp = String(req.socket?.remoteAddress || '');
+  const candidateIps = [
+    ...xff.split(',').map((s) => s.trim()).filter(Boolean),
+    realIp.trim(),
+    remoteIp.trim()
+  ].filter(Boolean);
+
+  const rules = getEffectiveBlockedIps();
+  const blockedMatch = candidateIps.find((ip) => matchesBlockedIpRule(ip, rules));
+  if (blockedMatch) {
+    console.warn(`[SECURITY IP BLOCK 403] Engelli IP reddedildi: ${blockedMatch} | Path: ${req.method} ${req.originalUrl}`);
+    return res.status(403).json({
+      success: false,
+      error: 'Erişim engellendi (IP Blocked).',
+      code: 'IP_BLOCKED'
+    });
+  }
+  return next();
+});
+
 // Response compression (gzip/deflate) - drastically speeds up LAN/Wi-Fi asset downloads
 app.use(compression({
   threshold: 1024,
