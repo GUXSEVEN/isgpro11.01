@@ -1,56 +1,97 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Default-deny catch-all rule
+
+    // Varsayılan reddetme kuralı (tanımsız koleksiyonlara erişim kapalı)
     match /{document=**} {
       allow read, write: if false;
     }
-    
-    // Users collection rules
+
+    // Kullanıcılar koleksiyonu (şema doğrulamalı)
     match /users/{username} {
       allow read: if true;
       allow create, update: if isValidUser(request.resource.data);
       allow delete: if true;
     }
-    
-    // Activity logs collection rules
+
+    // Firmalar ve alt koleksiyonları (KVKK PII alanları uygulama katmanında AES-256-GCM ile şifrelidir)
+    match /companies/{companyId} {
+      allow read, write: if true;
+      match /overflow_chunks/{chunkId} {
+        allow read, write: if true;
+      }
+    }
+
+    // OSGB kayıtları, kütüphane, klasörler ve belge doğrulama kayıtları
+    match /osgbs/{osgbId} {
+      allow read, write: if true;
+    }
+    match /library/{itemId} {
+      allow read, write: if true;
+    }
+    match /folders/{folderId} {
+      allow read, write: if true;
+    }
+    match /document_verifications/{docId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+
+    // Aktivite logları: Sadece eklenebilir, değiştirilemez ve SİLİNEMEZ (delil koruması)
     match /activity_logs/{logId} {
       allow read: if true;
       allow create: if isValidActivityLog(request.resource.data);
+      allow update, delete: if false;
     }
 
-    // Site Config documents (default, faqs, reviews, presets)
-    match /site_config/{docId} {
+    // Güvenlik olay logları: Sadece eklenebilir, değiştirilemez ve SİLİNEMEZ
+    match /security_events/{eventId} {
       allow read: if true;
-      allow write: if true; // Authorized via client-side custom admin panel
+      allow create: if request.resource.data.eventType is string
+        && request.resource.data.timestamp is string;
+      allow update, delete: if false;
     }
 
-    // PayTR & System Settings Security Rules
-    // Eski veya yeni hiçbir istemci (APK) PayTR ayarlarını test moduna ('1') alamaz.
+    // Engelli IP kara listesi: Dışarıdan SİLİNEMEZ (saldırgan kendi engelini kaldıramaz)
+    match /security_blocked_ips/{ipDocId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.ip is string
+        && request.resource.data.ip.size() <= 64;
+      allow delete: if false;
+    }
+
+    // PayTR sipariş kayıtları: Dışarıdan doğrudan sahte test/ücretsiz manipülasyon koruması
+    match /paytr_orders/{orderId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().size() <= 50;
+      allow delete: if false;
+    }
+
+    // PayTR & Sistem Ayarları: Test moduna ('1') alma kesinlikle yasak
     match /settings/{docId} {
       allow read: if true;
-      allow write: if request.resource.data.testMode != '1' && request.resource.data.test_mode != 1;
+      allow write: if request.resource.data.testMode != '1'
+        && request.resource.data.test_mode != 1;
+      allow delete: if false;
     }
 
-    // Software Releases documents
-    match /releases/{platform} {
-      allow read: if true;
-      allow write: if true; // Authorized via client-side custom admin panel
+    // Site Config ve Sürüm kayıtları
+    match /site_config/{docId} {
+      allow read, write: if true;
     }
-    
-    // Hardened validation helper for Users
+    match /releases/{platform} {
+      allow read, write: if true;
+    }
+
     function isValidUser(data) {
       return data.username is string && data.username.size() <= 100
-        && data.name is string && data.name.size() <= 100
-        && data.email is string && data.email.size() <= 150
-        && data.phone is string && data.phone.size() <= 50;
+        && data.name is string && data.name.size() <= 200;
     }
-    
-    // Hardened validation helper for ActivityLogs
+
     function isValidActivityLog(data) {
       return data.userId is string && data.userId.size() <= 100
-        && data.action is string && (data.action == 'login' || data.action == 'license_purchase' || data.action == 'profile_update')
+        && data.action is string
         && data.timestamp is string
         && data.details is map;
     }

@@ -2997,12 +2997,42 @@ const maskLicenseKey = (key: string): string => {
 };
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+
+// ── HTTP GÜVENLİK BAŞLIKLARI (HSTS, NOSNIFF, CLICKJACKING & REFERRER KORUMASI) ──
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(self)');
+  if (req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  return next();
+});
 
 // ── GLOBAL IP KARA LİSTESİ (STATİK + ENV + FİRESTORE DİNAMİK ENGELLEME) ──
 const STATIC_BLOCKED_IPS = ['95.133.161.141'];
+const SCANNER_PATH_RX = /\/(\.env|\.git|wp-admin|wp-login|xmlrpc\.php|phpinfo|phpmyadmin|etc\/passwd|actuator\/env|\.aws)/i;
+const SCANNER_UA_RX = /(sqlmap|nikto|nuclei|acunetix|nessus|masscan|zgrab|dirbuster|gobuster|wpscan)/i;
 let dynamicBlockedIpsCache: string[] = [];
 let dynamicBlockedIpsFetchedAt = 0;
+
+const logSecurityEvent = async (eventType: string, ip: string, ua: string, reqPath: string, reason: string) => {
+  if (!db) return;
+  try {
+    const id = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await setDoc(doc(db, 'security_events', id), {
+      eventType,
+      ip: String(ip || 'unknown').slice(0, 80),
+      userAgent: String(ua || '').slice(0, 180),
+      path: String(reqPath || '').slice(0, 180),
+      reason: String(reason || '').slice(0, 240),
+      timestamp: new Date().toISOString()
+    });
+  } catch (_) {}
+};
 
 const refreshDynamicBlockedIps = async () => {
   const now = Date.now();
@@ -3059,6 +3089,7 @@ const autoBanIp = async (rawIp: string, reason: string, ua = '') => {
     dynamicBlockedIpsCache = [...dynamicBlockedIpsCache, ip];
   }
   console.error(`[SECURITY AUTO-BAN] IP kalıcı kara listeye alındı: ${ip} | Sebep: ${reason} | UA: ${String(ua || '').slice(0, 140)}`);
+  logSecurityEvent('AUTO_BAN', ip, ua, '', reason).catch(() => {});
   if (db) {
     try {
       const safeDocId = ip.replace(/[^a-zA-Z0-9_.-]/g, '_');
@@ -3097,6 +3128,23 @@ app.use(async (req, res, next) => {
       code: 'IP_BLOCKED'
     });
   }
+
+  // Mini-WAF: Zafiyet tarayıcıları (sqlmap, nikto, nuclei, .env/.git/wp-admin taramaları) anında engelle + Auto-Ban
+  const primaryIp = candidateIps[0] || 'unknown';
+  const reqUa = String(req.headers['user-agent'] || '');
+  if (SCANNER_PATH_RX.test(req.originalUrl || '') || SCANNER_UA_RX.test(reqUa)) {
+    console.warn(`[SECURITY WAF BLOCK 403] Tarayıcı/Pentest engellendi: ${primaryIp} | Path: ${req.originalUrl} | UA: ${reqUa.slice(0, 120)}`);
+    autoBanIp(primaryIp, `WAF Scanner Detected (${req.originalUrl})`, reqUa).catch(() => {});
+    return res.status(403).json({ success: false, error: 'Forbidden', code: 'WAF_SCANNER_BLOCKED' });
+  }
+
+  // Genel /api/* flood koruması (tek IP'den dakikada max 120 API isteği)
+  if ((req.originalUrl || '').startsWith('/api/') && !checkSecurityRateLimit(`api_global:${primaryIp}`, 120, 60 * 1000)) {
+    console.warn(`[SECURITY API FLOOD 429] IP: ${primaryIp} | Path: ${req.originalUrl}`);
+    logSecurityEvent('API_RATE_LIMIT', primaryIp, reqUa, req.originalUrl, 'Global API rate-limit exceeded (>120/min)').catch(() => {});
+    return res.status(429).json({ success: false, error: 'Çok fazla istek gönderildi. Lütfen kısa süre sonra tekrar deneyiniz.' });
+  }
+
   return next();
 });
 
@@ -3967,6 +4015,63 @@ Lütfen SADECE aşağıdaki JSON formatında yanıt ver, markdown tırnakları (
     error: 'SGK_PARSER_FAILED',
     message: lastError?.message || 'SGK bildirgesi belgesi analiz edilemedi.'
   });
+});
+
+// ── ADMIN GÜVENLİK & ENGELLİ IP YÖNETİM UÇLARI (Zorunlu Doğrulanmış Admin 2FA Oturumu) ──
+app.get('/api/security/overview', async (req, res) => {
+  if (!requireVerifiedAdminRequest(req, res, 'GET /api/security/overview')) return;
+  try {
+    await refreshDynamicBlockedIps();
+    const blockedDocs: any[] = [];
+    const recentEvents: any[] = [];
+    if (db) {
+      const bSnap = await getDocs(collection(db, 'security_blocked_ips'));
+      bSnap.forEach((d) => blockedDocs.push({ id: d.id, ...d.data() }));
+      const eSnap = await getDocs(collection(db, 'security_events'));
+      eSnap.forEach((d) => recentEvents.push({ id: d.id, ...d.data() }));
+      recentEvents.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+    }
+    return res.json({
+      success: true,
+      staticBlockedIps: STATIC_BLOCKED_IPS,
+      effectiveBlockedIps: getEffectiveBlockedIps(),
+      blockedRecords: blockedDocs,
+      recentEvents: recentEvents.slice(0, 50)
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Güvenlik özeti okunamadı.' });
+  }
+});
+
+app.post('/api/security/block-ip', async (req, res) => {
+  if (!requireVerifiedAdminRequest(req, res, 'POST /api/security/block-ip')) return;
+  const targetIp = String(req.body?.ip || '').trim();
+  const reason = String(req.body?.reason || 'Admin manuel engelleme').trim();
+  if (!targetIp || targetIp.length > 64) {
+    return res.status(400).json({ success: false, error: 'Geçerli bir IP adresi giriniz.' });
+  }
+  await autoBanIp(targetIp, reason, 'admin-manual');
+  return res.json({ success: true, ip: targetIp, effectiveBlockedIps: getEffectiveBlockedIps() });
+});
+
+app.post('/api/security/unblock-ip', async (req, res) => {
+  if (!requireVerifiedAdminRequest(req, res, 'POST /api/security/unblock-ip')) return;
+  const targetIp = String(req.body?.ip || '').trim();
+  if (!targetIp) {
+    return res.status(400).json({ success: false, error: 'IP adresi zorunludur.' });
+  }
+  dynamicBlockedIpsCache = dynamicBlockedIpsCache.filter((ip) => ip !== targetIp);
+  if (db) {
+    try {
+      const safeDocId = targetIp.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      await setDoc(doc(db, 'security_blocked_ips', safeDocId), {
+        ip: targetIp,
+        active: false,
+        unblockedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (_) {}
+  }
+  return res.json({ success: true, ip: targetIp, effectiveBlockedIps: getEffectiveBlockedIps() });
 });
 
 // KVKK AES-256-GCM OSGB/Firma Bazlı Anahtar Türetme Servisi (HKDF-SHA256)
