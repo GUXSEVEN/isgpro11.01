@@ -3000,6 +3000,21 @@ const app = express();
 app.disable('x-powered-by');
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
+// ── GEÇİCİ TAM BAKIM KİLİDİ (TÜM API VE SAYFA ERİŞİMİNİ KAPATIR) ──
+const SERVER_MAINTENANCE_LOCK = process.env.MAINTENANCE_MODE !== 'false';
+app.use((req, res, next) => {
+  if (!SERVER_MAINTENANCE_LOCK) return next();
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  if ((req.originalUrl || '').startsWith('/api/')) {
+    return res.status(503).json({
+      success: false,
+      error: 'Sistem geçici olarak bakım modundadır.',
+      code: 'MAINTENANCE_MODE'
+    });
+  }
+  return res.status(503).send('<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><title>Bakım Modu</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;"><div style="text-align:center;padding:32px;background:#1e293b;border-radius:16px;border:1px solid #334155;"><h2>Sistem Geçici Olarak Bakımdadır</h2><p style="color:#cbd5e1;">Güvenlik ve bakım çalışmaları nedeniyle erişim geçici olarak kapatılmıştır.</p></div></body></html>');
+});
+
 // ── HTTP GÜVENLİK BAŞLIKLARI (HSTS, NOSNIFF, CLICKJACKING & REFERRER KORUMASI) ──
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');

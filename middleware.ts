@@ -43,6 +43,33 @@ export const config = {
   matcher: '/:path*'
 };
 
+// Geçici Tam Bakım Kilidi: Kaldırmak için MAINTENANCE_MODE=false ayarlayın veya false yapın
+const SITE_MAINTENANCE_LOCK =
+  (typeof process !== 'undefined' && process.env && process.env.MAINTENANCE_MODE === 'false')
+    ? false
+    : true;
+
+const MAINTENANCE_HTML = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>İSG Pro — Bakım Modu</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px;}
+    .card{max-width:460px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:20px;padding:32px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45);}
+    h1{margin:0 0 12px;font-size:22px;color:#38bdf8;}
+    p{margin:0;font-size:14px;line-height:1.6;color:#cbd5e1;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sistem Geçici Olarak Bakımdadır</h1>
+    <p>Güvenlik ve sistem bakım çalışmaları nedeniyle erişim geçici olarak durdurulmuştur. Lütfen daha sonra tekrar deneyiniz.</p>
+  </div>
+</body>
+</html>`;
+
 function getBlockedList(): string[] {
   const envRaw = (typeof process !== 'undefined' && process.env && process.env.BLOCKED_IPS) || '';
   const envList = envRaw
@@ -68,6 +95,38 @@ function isIpBlocked(clientIp: string, blockedList: string[]): boolean {
 }
 
 export default function middleware(request: Request) {
+  if (SITE_MAINTENANCE_LOCK) {
+    let reqPath = '';
+    try {
+      reqPath = new URL(request.url).pathname;
+    } catch {
+      reqPath = '';
+    }
+    if (reqPath.startsWith('/api/')) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Sistem geçici olarak bakım modundadır.',
+          code: 'MAINTENANCE_MODE'
+        }),
+        {
+          status: 503,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store'
+          }
+        }
+      );
+    }
+    return new Response(MAINTENANCE_HTML, {
+      status: 503,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store'
+      }
+    });
+  }
+
   const xff = request.headers.get('x-forwarded-for') || '';
   const realIp = request.headers.get('x-real-ip') || '';
   const ua = request.headers.get('user-agent') || '';
