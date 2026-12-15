@@ -3041,6 +3041,41 @@ const matchesBlockedIpRule = (ip: string, rules: string[]): boolean => {
   });
 };
 
+// Otomatik IP Kara Listeleme (Auto-Ban): Şüpheli/yetkisiz saldırı tespitinde IP'yi anında bellek + Firestore kara listesine ekler
+const autoBanIp = async (rawIp: string, reason: string, ua = '') => {
+  const ip = String(rawIp || '').split(',')[0].trim();
+  if (
+    !ip ||
+    ip === 'unknown' ||
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip.startsWith('192.168.') ||
+    ip.startsWith('10.') ||
+    ip.startsWith('::ffff:127.')
+  ) {
+    return;
+  }
+  if (!dynamicBlockedIpsCache.includes(ip)) {
+    dynamicBlockedIpsCache = [...dynamicBlockedIpsCache, ip];
+  }
+  console.error(`[SECURITY AUTO-BAN] IP kalıcı kara listeye alındı: ${ip} | Sebep: ${reason} | UA: ${String(ua || '').slice(0, 140)}`);
+  if (db) {
+    try {
+      const safeDocId = ip.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      await setDoc(doc(db, 'security_blocked_ips', safeDocId), {
+        ip,
+        active: true,
+        autoBanned: true,
+        reason,
+        userAgent: String(ua || '').slice(0, 180),
+        blockedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (e: any) {
+      console.warn('[SECURITY AUTO-BAN] Firestore kayıt uyarısı:', e?.message || e);
+    }
+  }
+};
+
 app.use(async (req, res, next) => {
   await refreshDynamicBlockedIps();
   const xff = String(req.headers['x-forwarded-for'] || '');
@@ -4264,6 +4299,7 @@ const requireVerifiedAdminRequest = (req: express.Request, res: express.Response
     return true;
   }
   console.warn(`[SECURITY BLOCK 403] Yetkisiz ${actionName} denemesi engellendi! IP: ${ip} | UA: ${ua}`);
+  autoBanIp(ip, `Unauthorized ${actionName}`, ua).catch(() => {});
   res.status(403).json({
     success: false,
     error: 'Yetkisiz işlem: Bu işlem için doğrulanmış Admin 2FA oturumu gereklidir.'
@@ -4278,6 +4314,7 @@ app.post('/api/auth/admin-2fa/send-code', async (req: express.Request, res: expr
     const { ip: clientIp, ua: clientUa } = getClientSecurityMeta(req);
     if (!checkSecurityRateLimit(`admin2fa_send:${clientIp}`, 5, 15 * 60 * 1000)) {
       console.warn(`[Admin 2FA Rate-Limit BLOCK] IP: ${clientIp} | UA: ${clientUa}`);
+      autoBanIp(clientIp, 'Admin 2FA send-code rate-limit exceeded', clientUa).catch(() => {});
       return res.status(429).json({ success: false, error: 'Çok fazla doğrulama kodu isteği. Lütfen 15 dakika sonra tekrar deneyiniz.' });
     }
     const adminEmail = 'infoisgpro@gmail.com';
@@ -4351,6 +4388,7 @@ app.post('/api/auth/admin-2fa/verify-code', (req: express.Request, res: express.
     const { ip: clientIp, ua: clientUa } = getClientSecurityMeta(req);
     if (!checkSecurityRateLimit(`admin2fa_verify:${clientIp}`, 12, 15 * 60 * 1000)) {
       console.warn(`[Admin 2FA Verify Rate-Limit BLOCK] IP: ${clientIp} | UA: ${clientUa}`);
+      autoBanIp(clientIp, 'Admin 2FA verify-code rate-limit exceeded', clientUa).catch(() => {});
       return res.status(429).json({ success: false, error: 'Çok fazla doğrulama denemesi. Lütfen 15 dakika sonra tekrar deneyiniz.' });
     }
     const { challengeId, code } = req.body || {};
@@ -4372,6 +4410,7 @@ app.post('/api/auth/admin-2fa/verify-code', (req: express.Request, res: express.
     session.attempts += 1;
     if (session.attempts > 5) {
       admin2FASessions.delete(challengeId);
+      autoBanIp(clientIp, 'Admin 2FA brute-force (>5 wrong codes)', clientUa).catch(() => {});
       return res.status(429).json({ success: false, error: 'Çok fazla hatalı kod denemesi yapıldı. Oturum güvenlik nedeniyle iptal edildi. Lütfen yeni kod isteyiniz.' });
     }
 
@@ -7014,6 +7053,7 @@ app.all(['/api/paytr/callback', '/paytr/callback'], express.urlencoded({ extende
 
   if (expected_hash !== hash) {
     console.error(`[PayTR 2. ADIM Hash Mismatch] Order: ${merchant_oid}, IP: ${callbackIp}`);
+    autoBanIp(callbackIp, `PayTR forged callback hash (${merchant_oid})`, String(req.headers['user-agent'] || '')).catch(() => {});
     return res.status(403).send('PAYTR HASH MISMATCH');
   }
 
