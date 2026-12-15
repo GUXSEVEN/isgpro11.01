@@ -4124,10 +4124,96 @@ const cleanExpiredAdmin2FASessions = () => {
   }
 };
 
+// ── ACİL GÜVENLİK KATMANI: IP Tespiti, Rate-Limit ve İmzalı Admin 2FA Çerezi (HMAC-SHA256) ──
+const ADMIN_SESSION_SECRET =
+  (process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.trim().length >= 16)
+    ? process.env.ADMIN_SESSION_SECRET.trim()
+    : (process.env.PII_MASTER_KEY && process.env.PII_MASTER_KEY.trim().length >= 16)
+      ? `admin_sess_${process.env.PII_MASTER_KEY.trim()}`
+      : 'ISGPRO_ADMIN_2FA_HMAC_SECRET_2026_V1';
+
+const getClientSecurityMeta = (req: express.Request) => {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const realIp = String(req.headers['x-real-ip'] || '').trim();
+  const ip = xff || realIp || req.socket?.remoteAddress || 'unknown';
+  const ua = String(req.headers['user-agent'] || 'unknown').slice(0, 180);
+  return { ip, ua };
+};
+
+const securityRateMap = new Map<string, { count: number; resetAt: number }>();
+const checkSecurityRateLimit = (bucketKey: string, maxRequests: number, windowMs: number): boolean => {
+  const now = Date.now();
+  const entry = securityRateMap.get(bucketKey);
+  if (!entry || now > entry.resetAt) {
+    securityRateMap.set(bucketKey, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= maxRequests;
+};
+
+const signAdminSessionToken = (challengeId: string, ip: string): string => {
+  const exp = Date.now() + 12 * 60 * 60 * 1000; // 12 saat
+  const payload = Buffer.from(JSON.stringify({ cid: challengeId, ip, exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+};
+
+const verifyAdminSessionToken = (token: string): boolean => {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return false;
+  const expected = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('base64url');
+  if (sig.length !== expected.length) return false;
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return Boolean(parsed && typeof parsed.exp === 'number' && parsed.exp > Date.now());
+  } catch {
+    return false;
+  }
+};
+
+const extractCookieValue = (req: express.Request, cookieName: string): string => {
+  const raw = String(req.headers.cookie || '');
+  if (!raw) return '';
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === cookieName) return decodeURIComponent(rest.join('='));
+  }
+  return '';
+};
+
+const requireVerifiedAdminRequest = (req: express.Request, res: express.Response, actionName: string): boolean => {
+  const { ip, ua } = getClientSecurityMeta(req);
+  const envSecret = (process.env.ADMIN_API_SECRET || '').trim();
+  const headerSecret = String(req.headers['x-admin-secret'] || '').trim();
+  if (envSecret && headerSecret && headerSecret === envSecret) {
+    return true;
+  }
+  const cookieToken = extractCookieValue(req, 'isg_admin_2fa');
+  const headerToken = String(req.headers['x-admin-token'] || '').trim();
+  if (verifyAdminSessionToken(cookieToken) || verifyAdminSessionToken(headerToken)) {
+    return true;
+  }
+  console.warn(`[SECURITY BLOCK 403] Yetkisiz ${actionName} denemesi engellendi! IP: ${ip} | UA: ${ua}`);
+  res.status(403).json({
+    success: false,
+    error: 'Yetkisiz işlem: Bu işlem için doğrulanmış Admin 2FA oturumu gereklidir.'
+  });
+  return false;
+};
+
 // Admin 2FA: Kod Üret ve infoisgpro@gmail.com Adresine Gönder
 app.post('/api/auth/admin-2fa/send-code', async (req: express.Request, res: express.Response) => {
   try {
     cleanExpiredAdmin2FASessions();
+    const { ip: clientIp, ua: clientUa } = getClientSecurityMeta(req);
+    if (!checkSecurityRateLimit(`admin2fa_send:${clientIp}`, 5, 15 * 60 * 1000)) {
+      console.warn(`[Admin 2FA Rate-Limit BLOCK] IP: ${clientIp} | UA: ${clientUa}`);
+      return res.status(429).json({ success: false, error: 'Çok fazla doğrulama kodu isteği. Lütfen 15 dakika sonra tekrar deneyiniz.' });
+    }
     const adminEmail = 'infoisgpro@gmail.com';
 
     // 15 saniye içinde zaten kod üretilmiş ve gönderilmişse, mükerrer mail atılmasını KESİNLİKLE engelle
@@ -4161,8 +4247,7 @@ app.post('/api/auth/admin-2fa/send-code', async (req: express.Request, res: expr
     (global as any).__last_admin_2fa_sent_time = now;
     (global as any).__last_admin_2fa_challenge_id = challengeId;
 
-    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '';
-    console.log(`[Admin 2FA Security] Generated 2FA code (${code}) for admin login. ChallengeId: ${challengeId}. Dispatching to: ${adminEmail}`);
+    console.log(`[Admin 2FA Security] Generated 2FA code [REDACTED] for admin login. ChallengeId: ${challengeId} | IP: ${clientIp} | UA: ${clientUa} | Target: ${adminEmail}`);
 
     const htmlContent = getAdmin2FAHtmlTemplate(code, expTime, clientIp);
 
@@ -4197,6 +4282,11 @@ app.post('/api/auth/admin-2fa/send-code', async (req: express.Request, res: expr
 app.post('/api/auth/admin-2fa/verify-code', (req: express.Request, res: express.Response) => {
   try {
     cleanExpiredAdmin2FASessions();
+    const { ip: clientIp, ua: clientUa } = getClientSecurityMeta(req);
+    if (!checkSecurityRateLimit(`admin2fa_verify:${clientIp}`, 12, 15 * 60 * 1000)) {
+      console.warn(`[Admin 2FA Verify Rate-Limit BLOCK] IP: ${clientIp} | UA: ${clientUa}`);
+      return res.status(429).json({ success: false, error: 'Çok fazla doğrulama denemesi. Lütfen 15 dakika sonra tekrar deneyiniz.' });
+    }
     const { challengeId, code } = req.body || {};
 
     if (!challengeId || !code) {
@@ -4227,12 +4317,19 @@ app.post('/api/auth/admin-2fa/verify-code', (req: express.Request, res: express.
       });
     }
 
-    // Kod doğru! Oturum doğrulandı olarak işaretlenir
+    // Kod doğru! Oturum doğrulandı olarak işaretlenir ve HttpOnly imzalı Admin 2FA çerezi atanır
     session.verified = true;
-    console.log(`[Admin 2FA Success] Admin 2FA verification succeeded for challenge: ${challengeId}`);
+    const adminSessionToken = signAdminSessionToken(challengeId, clientIp);
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+    res.setHeader(
+      'Set-Cookie',
+      `isg_admin_2fa=${encodeURIComponent(adminSessionToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${isHttps ? '; Secure' : ''}`
+    );
+    console.log(`[Admin 2FA Success] Admin 2FA verification succeeded for challenge: ${challengeId} | IP: ${clientIp} | UA: ${clientUa}`);
     return res.json({
       success: true,
       verified: true,
+      adminSessionToken,
       message: 'Admin çift aşamalı doğrulaması başarıyla tamamlandı.'
     });
   } catch (err: any) {
@@ -6267,9 +6364,12 @@ app.get('/api/paytr/config-status', async (req, res) => {
   });
 });
 
-// PayTR Config Save Endpoint for Admin Panel
+// PayTR Config Save Endpoint for Admin Panel (Zorunlu Doğrulanmış Admin 2FA Oturumu Korumalı)
 app.post('/api/paytr/config', async (req, res) => {
+  if (!requireVerifiedAdminRequest(req, res, 'POST /api/paytr/config')) return;
+  const { ip: clientIp } = getClientSecurityMeta(req);
   const { merchantId, merchantKey, merchantSalt, testMode, customDomain } = req.body;
+  console.log(`[PayTR Config Request] Authorized Admin IP: ${clientIp}`);
   try {
     let finalKey = (merchantKey || '').trim();
     let finalSalt = (merchantSalt || '').trim();
@@ -6825,10 +6925,11 @@ app.all(['/api/paytr/callback', '/paytr/callback'], express.urlencoded({ extende
   const payment_type = req.body.payment_type || req.body.paymentType || 'card';
   const currency = req.body.currency || 'TL';
 
-  console.log(`[PayTR 2. ADIM Callback Webhook] Received for order: ${merchant_oid}, Status: ${status}, TestMode: ${test_mode}, Amount: ${total_amount}`);
+  const { ip: callbackIp } = getClientSecurityMeta(req);
+  console.log(`[PayTR 2. ADIM Callback Webhook] Received for order: ${merchant_oid}, Status: ${status}, TestMode: ${test_mode}, Amount: ${total_amount}, IP: ${callbackIp}`);
 
   if (!merchant_oid || !status || !hash) {
-    console.error('[PayTR 2. ADIM Callback Error] Missing mandatory parameters in POST body.');
+    console.error(`[PayTR 2. ADIM Callback Error] Missing mandatory parameters in POST body. IP: ${callbackIp}`);
     return res.status(400).send('BAD REQUEST');
   }
 
@@ -6836,9 +6937,8 @@ app.all(['/api/paytr/callback', '/paytr/callback'], express.urlencoded({ extende
   const PAYTR_MERCHANT_SALT = paytrConfig.merchantSalt;
 
   if (!PAYTR_MERCHANT_KEY || !PAYTR_MERCHANT_SALT) {
-    console.warn(`[PayTR 2. ADIM Callback Webhook] Merchant credentials missing in server config. Accepting callback in sandbox mode.`);
-    await activateAndNotifyOrder(merchant_oid);
-    return res.send('OK');
+    console.error(`[PayTR 2. ADIM Security Block] Merchant credentials missing in server config. Rejecting unverified callback for ${merchant_oid}. IP: ${callbackIp}`);
+    return res.status(503).send('PAYTR CONFIG MISSING');
   }
 
   // 2. ADIM Security Signature Formula (Document Specification):
@@ -6847,13 +6947,17 @@ app.all(['/api/paytr/callback', '/paytr/callback'], express.urlencoded({ extende
   const expected_hash = crypto.createHmac('sha256', PAYTR_MERCHANT_KEY).update(hash_to_be_hashed).digest('base64');
 
   if (expected_hash !== hash) {
-    console.error(`[PayTR 2. ADIM Hash Mismatch] Order: ${merchant_oid}, Expected: ${expected_hash}, Received: ${hash}`);
-    return res.status(400).send('PAYTR HASH MISMATCH');
+    console.error(`[PayTR 2. ADIM Hash Mismatch] Order: ${merchant_oid}, IP: ${callbackIp}`);
+    return res.status(403).send('PAYTR HASH MISMATCH');
   }
 
   const order = await getPaytrOrder(merchant_oid);
   if (!order) {
-    console.error(`[PayTR 2. ADIM Callback Error] Order ${merchant_oid} not found in database or memory registry.`);
+    console.warn(`[PayTR 2. ADIM Callback Warning] Order ${merchant_oid} (status: ${status}) not found in database. IP: ${callbackIp}`);
+    // Başarısız (failed) veya bilinmeyen test siparişlerinde PayTR'ın sonsuz 60 sn retry döngüsünü durdurmak için OK dön (hiçbir aktivasyon yapılmaz)
+    if (status !== 'success') {
+      return res.send('OK');
+    }
     return res.status(404).send('Order not found');
   }
 
@@ -6902,8 +7006,9 @@ app.all(['/api/paytr/callback', '/paytr/callback'], express.urlencoded({ extende
   return res.send('OK');
 });
 
-// PayTR Step 2 Test Mode Callback Simulator / Verification Endpoint
+// PayTR Step 2 Test Mode Callback Simulator / Verification Endpoint (Zorunlu Doğrulanmış Admin 2FA Oturumu Korumalı)
 app.post('/api/paytr/test-callback', async (req, res) => {
+  if (!requireVerifiedAdminRequest(req, res, 'POST /api/paytr/test-callback')) return;
   try {
     let { planId = 'yearly', email = 'infoisgpro@gmail.com', name = 'Test Kullanıcı', testStatus = 'success' } = req.body;
     if (!email || email.toLowerCase().trim() === 'test@isgpro.com' || email.includes('test@isgpro')) {
